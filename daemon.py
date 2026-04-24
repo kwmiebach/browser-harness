@@ -112,28 +112,48 @@ class Daemon:
         self.dialog = None
         self.stop = None  # asyncio.Event, set inside start()
 
-    async def attach_first_page(self):
-        """Attach to a real page (or any page). Sets self.session. Returns attached target or None."""
-        targets = (await self.cdp.send_raw("Target.getTargets"))["targetInfos"]
-        pages = [t for t in targets if is_real_page(t)]
-        if not pages:
-            # No real pages — create one instead of attaching to omnibox popup
-            tid = (await self.cdp.send_raw("Target.createTarget", {"url": "about:blank"}))["targetId"]
-            log(f"no real pages found, created about:blank ({tid})")
-            pages = [{"targetId": tid, "url": "about:blank", "type": "page"}]
-        self.session = (await self.cdp.send_raw(
-            "Target.attachToTarget", {"targetId": pages[0]["targetId"], "flatten": True}
-        ))["sessionId"]
-        log(f"attached {pages[0]['targetId']} ({pages[0].get('url','')[:80]}) session={self.session}")
-        for d in ("Page", "DOM", "Runtime", "Network"):
+    async def _enable_session(self, sid):
+        """Enable Page/DOM/Runtime/Network on `sid`. Returns True iff Page.enable (the
+        probe) succeeds within 2s — a dead renderer will stall here. Later enables are
+        best-effort."""
+        try:
+            await asyncio.wait_for(self.cdp.send_raw("Page.enable", session_id=sid), timeout=2)
+        except Exception as e:
+            log(f"enable Page on {sid}: {e!r}")
+            return False
+        for d in ("DOM", "Runtime", "Network"):
             try:
-                await asyncio.wait_for(
-                    self.cdp.send_raw(f"{d}.enable", session_id=self.session),
-                    timeout=5
-                )
+                await asyncio.wait_for(self.cdp.send_raw(f"{d}.enable", session_id=sid), timeout=5)
             except Exception as e:
                 log(f"enable {d}: {e}")
-        return pages[0]
+        return True
+
+    async def attach_first_page(self):
+        """Attach to a real page. Falls back to a fresh about:blank if the first-picked
+        page's session is unresponsive to Page.enable — avoids committing self.session
+        to a dead renderer where subsequent calls would hang forever."""
+        targets = (await self.cdp.send_raw("Target.getTargets"))["targetInfos"]
+        pages = [t for t in targets if is_real_page(t)]
+        if pages:
+            t = pages[0]
+            sid = (await self.cdp.send_raw(
+                "Target.attachToTarget", {"targetId": t["targetId"], "flatten": True}
+            ))["sessionId"]
+            log(f"attached {t['targetId']} ({t.get('url','')[:80]}) session={sid}")
+            if await self._enable_session(sid):
+                self.session = sid
+                return t
+            log(f"session {sid} unresponsive — falling back to a fresh about:blank")
+        else:
+            log("no real pages found — creating about:blank")
+        tid = (await self.cdp.send_raw("Target.createTarget", {"url": "about:blank"}))["targetId"]
+        sid = (await self.cdp.send_raw(
+            "Target.attachToTarget", {"targetId": tid, "flatten": True}
+        ))["sessionId"]
+        log(f"attached fresh {tid} session={sid}")
+        self.session = sid
+        await self._enable_session(sid)
+        return {"targetId": tid, "url": "about:blank", "type": "page"}
 
     async def start(self):
         self.stop = asyncio.Event()
