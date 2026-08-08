@@ -169,8 +169,8 @@ Chrome / Browser Use cloud -> CDP WS -> daemon.py -> /tmp/bu-<NAME>.sock -> run.
 - Chrome 144+ `chrome://inspect/#remote-debugging` does NOT serve `/json/version`. Read `DevToolsActivePort` instead.
 - Try attaching before asking for setup. If `uv run browser-harness` already works, skip the remote-debugging instructions entirely. Decide what to escalate from the harness's error message, not from whether Chrome is visibly running.
 - The remote-debugging checkbox is per-profile sticky in Chrome. Once ticked on a profile, every future Chrome launch auto-enables CDP — only navigate to `chrome://inspect/#remote-debugging` when `DevToolsActivePort` is genuinely missing on a fresh profile.
-- The first connect may block on Chrome's Allow dialog. If setup hangs, explicitly tell the user to click `Allow` in Chrome if it appears, then keep polling for up to 30 seconds instead of treating follow-on errors as a new failure.
-- `DevToolsActivePort` can exist before the port is actually listening. Treat connection refused as "still enabling" and keep polling for up to 30 seconds.
+- The `Allow` dialog is granted per WebSocket connection and never remembered — only the checkbox is sticky. Every cold connect (daemon start or restart) spawns its own popup, clickable only for the ~10-20s handshake window. Never retry the attach in a loop: each retry fires another popup at the user (field-tested: 20 retries = 20 popups). Ask the user to confirm they are at the browser and ready, then attach exactly once; if the handshake times out, ask again and fire exactly one more.
+- `DevToolsActivePort` can exist before the port is actually listening. Treat connection refused as "still enabling" and keep polling for up to 30 seconds — file reads and bare TCP probes are popup-free; only WebSocket handshake attempts spawn the consent popup.
 - Chrome may open the profile picker before any real tab exists. If Chrome opens both a profile picker and the remote-debugging page, tell the user to choose their normal profile first, then tick the checkbox and click `Allow` if shown.
 - On macOS, if Chrome is already running, prefer AppleScript `open location` over `open -a ... URL`. It reuses the current profile and avoids creating an extra startup path through the profile picker.
 - Omnibox popups are fake `page` targets. Filter `chrome://omnibox-popup...` and other internals when you need a real tab.
@@ -181,7 +181,7 @@ Chrome / Browser Use cloud -> CDP WS -> daemon.py -> /tmp/bu-<NAME>.sock -> run.
   `from admin import restart_daemon`
   `restart_daemon()`
   `PY`
-  before assuming setup is wrong.
+  before assuming setup is wrong. A restarted daemon reconnects cold — on consent-flow Chrome that fires a new Allow popup, so sync with the user before the follow-up call.
 - If `restart_daemon()` also hangs, kill Chrome entirely (`pkill -9 -f "Google Chrome"`), clean sockets (`rm -f /tmp/bu-default.sock /tmp/bu-default.pid`), reopen Chrome (`open -a "Google Chrome"`), wait 5s, then reconnect. This resets all CDP state.
 - Browser Use API is camelCase on the wire. `cdpUrl`, `proxyCountryCode`, etc.
 - Remote `cdpUrl` is HTTPS, not ws. Resolve the websocket URL via `/json/version`.

@@ -445,8 +445,27 @@ def _open_chrome_inspect():
         pass
 
 
+def _devtools_port_file():
+    """First existing DevToolsActivePort file, or None. Reading it is popup-free."""
+    from daemon import PROFILES
+    for base in PROFILES:
+        p = base / "DevToolsActivePort"
+        try:
+            if p.read_text().strip():
+                return p
+        except (FileNotFoundError, NotADirectoryError, OSError):
+            continue
+    return None
+
+
 def run_setup():
     """Interactive bootstrap: attach to the running browser, guiding the user through chrome://inspect if needed.
+
+    Chrome's Allow consent is granted per WebSocket connection and never
+    remembered, and every connect attempt spawns its own popup (clickable
+    only for the ~10-20s handshake window). So this flow never loops attach
+    attempts: it polls the popup-free DevToolsActivePort file while the user
+    ticks the checkbox, then makes exactly one attach per explicit go-ahead.
 
     Exit code 0 on success, 1 on failure."""
     import sys
@@ -460,7 +479,10 @@ def run_setup():
         print("no Chrome/Edge process detected. please start your browser and rerun `browser-harness --setup`.")
         return 1
 
-    # First attach attempt.
+    # First attach attempt -- on an already-enabled profile this is the one
+    # that fires the Allow popup, so warn before connecting. On a fresh
+    # profile ensure_daemon() opens chrome://inspect/#remote-debugging itself.
+    print("if chrome shows an Allow popup, click it within ~15 seconds.")
     try:
         ensure_daemon(wait=20.0)
         print("daemon is up.")
@@ -470,29 +492,36 @@ def run_setup():
 
     needs_inspect = "DevToolsActivePort not found" in first_err or "enable chrome://inspect" in first_err
     if needs_inspect:
+        # ensure_daemon already opened the inspect page once -- no second tab.
         print("chrome remote-debugging is not enabled on the current profile.")
-        print("opening chrome://inspect/#remote-debugging -- in the tab that opens:")
+        print("in the chrome://inspect/#remote-debugging tab that just opened:")
         print("  1. if chrome shows the profile picker, pick your normal profile;")
-        print("  2. tick 'Discover network targets' and click Allow if prompted.")
-        _open_chrome_inspect()
-    else:
-        print(f"attach failed: {first_err}")
-        print("retrying for up to 60s (chrome may still be starting up)...")
+        print("  2. tick the remote-debugging checkbox (relaunch chrome if the page asks for it).")
+        print("waiting for the checkbox (polling the DevToolsActivePort file is popup-free)...")
+        deadline = time.time() + 300
+        while time.time() < deadline and not _devtools_port_file():
+            time.sleep(3)
+        if not _devtools_port_file():
+            print("no DevToolsActivePort after 5 minutes -- rerun `browser-harness --setup` once the checkbox is ticked.", file=sys.stderr)
+            return 1
+    elif "handshake" not in first_err.lower():
+        print(f"attach failed: {first_err}", file=sys.stderr)
+        print("run `browser-harness --doctor` for diagnostics.", file=sys.stderr)
+        return 1
 
-    deadline = time.time() + 60
-    last = first_err
-    while time.time() < deadline:
-        try:
-            ensure_daemon(wait=5.0)
-            print("daemon is up.")
-            return 0
-        except RuntimeError as e:
-            last = str(e)
-            time.sleep(2)
-
-    print(f"setup failed: {last}", file=sys.stderr)
-    print("run `browser-harness --doctor` for diagnostics.", file=sys.stderr)
-    return 1
+    # Exactly ONE more attempt, human-synced -- never a retry loop.
+    try:
+        input("press Enter when you are watching the browser and ready to click Allow (the popup lasts ~15s)... ")
+    except EOFError:
+        print("(non-interactive stdin: proceeding with the single attach attempt)")
+    try:
+        ensure_daemon(wait=30.0)
+        print("daemon is up.")
+        return 0
+    except RuntimeError as e:
+        print(f"setup failed: {e}", file=sys.stderr)
+        print("if the Allow popup expired before the click, rerun `browser-harness --setup`.", file=sys.stderr)
+        return 1
 
 
 def run_doctor():

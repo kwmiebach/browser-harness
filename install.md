@@ -53,14 +53,14 @@ print(page_info())
 PY
 ```
 
-   Reuse an existing healthy daemon if it is already responding. Do not kill it during setup unless the attach is clearly stale and you are confident no other agent is using the same `BU_NAME`. For parallel agents, use distinct `BU_NAME`s so they do not fight over the same default session.
+   Reuse an existing healthy daemon if it is already responding. Do not kill it during setup unless the attach is clearly stale and you are confident no other agent is using the same `BU_NAME`. For parallel agents, use distinct `BU_NAME`s so they do not fight over the same default session. Killing a healthy daemon also forces a cold reconnect, which costs the user another `Allow` click on consent-flow Chrome.
 
 3. If it failed, **read the error and escalate from there — do not assume you need `chrome://inspect`**. The remote-debugging checkbox is per-profile sticky in Chrome, so any profile that has had it toggled on once will auto-enable CDP on every future launch; the inspect page is only needed the first time per profile.
 
    - **No Chrome process running** → just start Chrome and re-run the harness. On macOS: `open -a "Google Chrome"`. Do *not* navigate to `chrome://inspect` yet — if the user has ever ticked the checkbox on this profile, the harness will attach on its own.
    - **`DevToolsActivePort` missing or empty after Chrome is up** → remote-debugging has never been enabled on this profile. *This* is when you open `chrome://inspect/#remote-debugging` and ask the user to tick the checkbox and click `Allow`. Once ticked, the setting sticks.
-   - **Port present but `connection refused` / `DevTools not live yet` / `/json/version` 404** → Chrome is mid-startup. Just keep polling for up to 30 seconds; do not restart Chrome and do not open the inspect page.
-   - **`no close frame received or sent` / stale websocket** → the daemon (not Chrome) is the problem. Run `restart_daemon()` once and retry — see step 7 below.
+   - **Port present but `connection refused` / `DevTools not live yet` / `/json/version` 404** → Chrome is mid-startup. Keep polling the port file / TCP port for up to 30 seconds (both are popup-free); do not restart Chrome, do not open the inspect page, and do not loop full attach attempts.
+   - **`no close frame received or sent` / stale websocket** → the daemon (not Chrome) is the problem. Run `restart_daemon()` once and retry — see step 7 below. The retry reconnects cold, which fires a new `Allow` popup on consent-flow Chrome — sync with the user before it.
 
    When you do need to open the inspect page on macOS and Chrome is already running, prefer AppleScript so it reuses the current profile instead of going through the picker:
 
@@ -69,16 +69,16 @@ osascript -e 'tell application "Google Chrome" to activate' \
           -e 'tell application "Google Chrome" to open location "chrome://inspect/#remote-debugging"'
 ```
 
-   On Linux: open that URL manually in the existing Chrome window.
+   On Linux: forward the URL into the user's running Chrome via its singleton — `DISPLAY=<user's display> /path/to/chrome "chrome://inspect/#remote-debugging" &` (the launcher process exits and the tab opens in the existing window).
    If Chrome shows the profile picker first, tell the user to choose their normal profile, *then* (only if `DevToolsActivePort` is still missing) open the inspect page in that profile. Keep polling instead of waiting for the user to type a follow-up.
 4. Be explicit with the user about the two possible Chrome actions: choose their normal profile if the profile picker is open, and in the remote-debugging tab tick the checkbox and click `Allow` once if Chrome shows it.
-5. Try to do everything yourself. Only ask the user to do something if it is truly necessary, like selecting the Chrome profile or clicking `Allow`. While the user is doing that, sleep and check every 3 seconds whether it is completed. After asking, keep retrying for at least 30 seconds even if you see connection-refused, stale websocket, or other weird transient attach errors.
-6. If setup still lands on the profile picker, have the user choose their normal profile, then (only if `DevToolsActivePort` is still missing) open `chrome://inspect/#remote-debugging` in that profile and keep polling instead of restarting the explanation. As soon as attach succeeds, continue immediately with the verification task without asking again.
+5. Try to do everything yourself, but treat the two user actions as two separate, explicitly sequenced steps — the checkbox first, the `Allow` popup second — each with its own clear message and its own wait. While the user ticks the checkbox, poll the `DevToolsActivePort` file every 3 seconds (file polling is popup-free). Never loop attach attempts: every attach spawns its own `Allow` popup, so a retry loop floods the user with popups (field-tested: 20 retries = 20 popups).
+6. Once the file exists, ask the user explicitly whether they are looking at the browser and ready to click `Allow`, and wait for their answer — the popup appears the moment you connect and stays clickable only for the ~10-20s handshake window. Then run exactly ONE attach. If the handshake times out before the click, ask again and fire exactly one more. As soon as attach succeeds, continue immediately with the verification task without asking again. (If setup lands on the profile picker instead, have the user choose their normal profile first, then continue with the checkbox step.)
 7. Verify with:
 
 ```bash
 uv run browser-harness <<'PY'
-goto("https://github.com/browser-use/browser-harness")
+new_tab("https://github.com/browser-use/browser-harness")
 wait_for_load()
 print(page_info())
 PY
@@ -106,8 +106,8 @@ PY
 
 - Try attaching before asking the user to change anything. Decide what to escalate based on the harness's error message, not on whether Chrome is visibly running.
 - The remote-debugging checkbox is per-profile sticky in Chrome. If it has ever been ticked on a profile, just launching Chrome is enough — only navigate to `chrome://inspect/#remote-debugging` when `DevToolsActivePort` is genuinely missing.
-- The first connect may block on Chrome's `Allow` dialog, and Chrome may also stop first on the profile picker.
-- `DevToolsActivePort` can exist before the port is actually listening. Treat connection refused as "still enabling" and keep polling briefly.
+- The first connect blocks on Chrome's `Allow` dialog (and Chrome may stop first on the profile picker). The dialog is granted per WebSocket connection and never remembered: every cold connect spawns a fresh popup with a ~10-20s click window. Sync with the user, then attach exactly once — never in a loop.
+- `DevToolsActivePort` can exist before the port is actually listening. Treat connection refused as "still enabling" and keep polling briefly — file reads and TCP probes are popup-free; only WebSocket handshakes fire the popup.
 - If the port is listening but `/json/version` returns `404`, treat that as expected on newer Chrome builds and retry `browser-harness`.
 - Chrome may open the profile picker before any real tab exists.
 - On macOS, prefer AppleScript `open location` over `open -a ... URL` when Chrome is already running.
