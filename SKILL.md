@@ -174,6 +174,7 @@ Chrome / Browser Use cloud -> CDP WS -> daemon.py -> /tmp/bu-<NAME>.sock -> run.
 - Chrome may open the profile picker before any real tab exists. If Chrome opens both a profile picker and the remote-debugging page, tell the user to choose their normal profile first, then tick the checkbox and click `Allow` if shown.
 - On macOS, if Chrome is already running, prefer AppleScript `open location` over `open -a ... URL`. It reuses the current profile and avoids creating an extra startup path through the profile picker.
 - Omnibox popups are fake `page` targets. Filter `chrome://omnibox-popup...` and other internals when you need a real tab.
+- Close only tabs you opened, by the targetId `new_tab()` returned. Never pick close targets by URL pattern — it can match the user's own tabs (field-tested: a startswith google.com filter also closed the user's personal search tab). Recreate a mistakenly closed tab with `cdp("Target.createTarget", url=..., background=True)` so it does not steal focus.
 - CDP target order != Chrome's visible tab-strip order. Use UI automation when the user means "the first/second tab I can see"; `Target.activateTarget` only shows a known target.
 - Default daemon sessions can go stale. `ensure_real_tab()` re-attaches to a real page.
 - `no close frame received or sent` usually means a stale daemon / websocket. Restart the daemon once with:
