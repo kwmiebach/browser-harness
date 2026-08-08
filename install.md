@@ -52,7 +52,7 @@ In Chrome:
 3. Click Allow on the popup if it appears.
 4. Retry `page_info()`.
 
-The checkbox and popup require the user.
+The checkbox and popup require the user. On Linux you can open the page for the user from the terminal: `DISPLAY=<user's display> /path/to/chrome "chrome://inspect/#remote-debugging" &` — the running Chrome's singleton adopts the URL as a new tab in the existing window.
 
 ## Cloud Browsers
 

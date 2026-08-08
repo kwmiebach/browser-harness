@@ -160,8 +160,9 @@ If you get stuck on a browser mechanic, check https://github.com/browser-use/bro
 ## Gotchas
 
 - `chrome://inspect/#remote-debugging` must be enabled for local Chrome control.
-- Chrome may show an "Allow remote debugging?" popup; wait for the user to click Allow. Do not retry in a loop — Chrome pops a fresh dialog for every new connection, and the daemon's single held connection is what makes this a one-time click.
+- Chrome may show an "Allow remote debugging?" popup; wait for the user to click Allow. Do not retry in a loop — Chrome pops a fresh dialog for every new connection, and the daemon's single held connection is what makes this a one-time click. When the daemon is down, warn the user before the first call that the popup is coming; if they may be away from the browser, get their go-ahead first.
 - Omnibox popups are not real work tabs.
+- Close only tabs you opened, by the targetId `new_tab()` returned — never select tabs to close by URL pattern; it can match the user's own tabs. Recreate a mistakenly closed tab with `cdp("Target.createTarget", url=..., background=True)` so it does not steal focus.
 - CDP target order is not Chrome's visible tab-strip order.
 - `BU_CDP_URL` is an HTTP DevTools endpoint; the daemon resolves it to WebSocket.
 - Ask before leaving cloud browsers running; stop them with `stop_remote_daemon(name)` or `PATCH /browsers/{id} {"action":"stop"}`.
