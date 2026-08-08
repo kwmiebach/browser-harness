@@ -1,114 +1,99 @@
 ---
-name: browser-harness-install
-description: Install and bootstrap browser-harness into the current agent, then connect it to the user's real Chrome with minimal prompting.
+name: browser-install
+description: Install browser-harness and connect it to a browser fast.
 ---
 
 # browser-harness install
 
-Use this file only for first-time install, reconnect, or cold-start browser bootstrap. For day-to-day browser work, read `SKILL.md`. Always read `helpers.py` after cloning; that is where the functions and expected patterns live.
+Use once. For browser work, read `SKILL.md`.
 
-## Install prompt contract
-
-When you open a setup or verification tab, activate it so the user can actually see the active browser tab.
-
-## Best everyday setup
-
-Clone the repo once into a durable location, then install it as an editable tool so `browser-harness` works from any directory:
+## Fast Path
 
 ```bash
-git clone https://github.com/browser-use/browser-harness
-cd browser-harness
-uv tool install -e .
-command -v browser-harness
-```
-
-That keeps the command global while still pointing at the real repo checkout, so when the agent edits `helpers.py` the next `browser-harness` uses the new code immediately. Prefer a stable path like `~/Developer/browser-harness`, not `/tmp`.
-
-## Make it global for the current agent
-
-After the repo is installed, register this repo's `SKILL.md` with the agent you are using:
-
-- **Codex**: add this file as a global skill at `$CODEX_HOME/skills/browser-harness/SKILL.md` (often `~/.codex/skills/browser-harness/SKILL.md`). A symlink to this repo's `SKILL.md` is fine.
-- **Claude Code**: add an import to `~/.claude/CLAUDE.md` that points at this repo's `SKILL.md`, for example `@~/src/browser-harness/SKILL.md`.
-
-Codex command:
-
-```bash
-mkdir -p "${CODEX_HOME:-$HOME/.codex}/skills/browser-harness" && ln -sf "$PWD/SKILL.md" "${CODEX_HOME:-$HOME/.codex}/skills/browser-harness/SKILL.md"
-```
-
-That makes new Codex or Claude Code sessions in other folders load the runtime browser harness instructions automatically. An empty `~/.codex/skills/browser-harness/` directory is fine; the symlink command above populates it.
-
-## Browser bootstrap
-
-Prefer `browser-harness --setup` — it runs the full attach-and-escalate flow below as one interactive command. The manual steps that follow are only for when `--setup` is unavailable or you need to debug a specific failure.
-
-1. Run `uv sync`.
-   If `browser-harness` is still missing after that, run `command -v browser-harness >/dev/null || uv tool install -e .`.
-2. First try the harness directly. If this works, skip manual browser setup:
-
-```bash
-uv run browser-harness <<'PY'
+uv tool install --python 3.12 --upgrade --force browser-harness
+mkdir -p "${CODEX_HOME:-$HOME/.codex}/skills/browser-harness"
+browser-harness skill > "${CODEX_HOME:-$HOME/.codex}/skills/browser-harness/SKILL.md"
+browser-harness <<'PY'
 print(page_info())
 PY
 ```
 
-   Reuse an existing healthy daemon if it is already responding. Do not kill it during setup unless the attach is clearly stale and you are confident no other agent is using the same `BU_NAME`. For parallel agents, use distinct `BU_NAME`s so they do not fight over the same default session. Killing a healthy daemon also forces a cold reconnect, which costs the user another `Allow` click on consent-flow Chrome.
+If `page_info()` prints, configure recording consent below, then stop.
 
-3. If it failed, **read the error and escalate from there — do not assume you need `chrome://inspect`**. The remote-debugging checkbox is per-profile sticky in Chrome, so any profile that has had it toggled on once will auto-enable CDP on every future launch; the inspect page is only needed the first time per profile.
+`--python 3.12` prevents uv from selecting old releases that support older Python versions. `--upgrade --force` replaces any previous `browser-harness` tool install with the latest stable release. It does not uninstall unrelated commands such as `browser-use-Browser` or `browser-use-Terminal`.
 
-   - **No Chrome process running** → just start Chrome and re-run the harness. On macOS: `open -a "Google Chrome"`. Do *not* navigate to `chrome://inspect` yet — if the user has ever ticked the checkbox on this profile, the harness will attach on its own.
-   - **`DevToolsActivePort` missing or empty after Chrome is up** → remote-debugging has never been enabled on this profile. *This* is when you open `chrome://inspect/#remote-debugging` and ask the user to tick the checkbox and click `Allow`. Once ticked, the setting sticks.
-   - **Port present but `connection refused` / `DevTools not live yet` / `/json/version` 404** → Chrome is mid-startup. Keep polling the port file / TCP port for up to 30 seconds (both are popup-free); do not restart Chrome, do not open the inspect page, and do not loop full attach attempts.
-   - **`no close frame received or sent` / stale websocket** → the daemon (not Chrome) is the problem. Run `restart_daemon()` once and retry — see step 7 below. The retry reconnects cold, which fires a new `Allow` popup on consent-flow Chrome — sync with the user before it.
+For Claude Code or other agents: install `browser-harness`, register a skill named `browser-harness`, use `browser-harness skill` as the body, and use this trigger:
 
-   When you do need to open the inspect page on macOS and Chrome is already running, prefer AppleScript so it reuses the current profile instead of going through the picker:
-
-```bash
-osascript -e 'tell application "Google Chrome" to activate' \
-          -e 'tell application "Google Chrome" to open location "chrome://inspect/#remote-debugging"'
+```text
+Always use browser-harness for any web interaction: automation, scraping, testing, or site/app work.
 ```
 
-   On Linux: forward the URL into the user's running Chrome via its singleton — `DISPLAY=<user's display> /path/to/chrome "chrome://inspect/#remote-debugging" &` (the launcher process exits and the tab opens in the existing window).
-   If Chrome shows the profile picker first, tell the user to choose their normal profile, *then* (only if `DevToolsActivePort` is still missing) open the inspect page in that profile. Keep polling instead of waiting for the user to type a follow-up.
-4. Be explicit with the user about the two possible Chrome actions: choose their normal profile if the profile picker is open, and in the remote-debugging tab tick the checkbox and click `Allow` once if Chrome shows it.
-5. Try to do everything yourself, but treat the two user actions as two separate, explicitly sequenced steps — the checkbox first, the `Allow` popup second — each with its own clear message and its own wait. While the user ticks the checkbox, poll the `DevToolsActivePort` file every 3 seconds (file polling is popup-free). Never loop attach attempts: every attach spawns its own `Allow` popup, so a retry loop floods the user with popups (field-tested: 20 retries = 20 popups).
-6. Once the file exists, ask the user explicitly whether they are looking at the browser and ready to click `Allow`, and wait for their answer — the popup appears the moment you connect and stays clickable only for the ~10-20s handshake window. Then run exactly ONE attach. If the handshake times out before the click, ask again and fire exactly one more. As soon as attach succeeds, continue immediately with the verification task without asking again. (If setup lands on the profile picker instead, have the user choose their normal profile first, then continue with the checkbox step.)
-7. Verify with:
+If an old user-installed `browser` or `browser-use` skill is being picked instead, remove that stale skill directory manually. Do not edit bundled/vendor plugin caches.
+
+## Recording Consent
+
+Run `browser-harness recordings`. If it reports `(default)`, ask the user once:
+
+> Enable local browser recordings? This saves screenshots and action traces on
+> this machine, which may include sensitive page content, so you can later ask
+> “show me what you did” or request a video. Videos are never generated
+> automatically. [y/N]
+
+Default to no. Run `browser-harness recordings enable` only after yes; otherwise
+run `browser-harness recordings disable`. Preserve an existing `(config)` or
+`(BH_RECORD)` preference during upgrades instead of asking again.
+
+## If Chrome Blocks It
+
+In Chrome:
+
+1. Open `chrome://inspect/#remote-debugging`.
+2. Tick "Allow remote debugging for this browser instance".
+3. Click Allow on the popup if it appears.
+4. Retry `page_info()`.
+
+The checkbox and popup require the user.
+
+## Cloud Browsers
+
+Cloud is optional. Local Chrome does not need a Browser Use API key.
+
+Use any short made-up name; `r7k2` below is just a placeholder.
 
 ```bash
-uv run browser-harness <<'PY'
-new_tab("https://github.com/browser-use/browser-harness")
-wait_for_load()
+browser-harness auth login
+browser-harness <<'PY'
+start_remote_daemon("r7k2")
+PY
+```
+
+Then use it by name:
+
+```bash
+BU_NAME=r7k2 browser-harness <<'PY'
 print(page_info())
 PY
 ```
 
-If that fails with a stale websocket or stale socket, restart the daemon once and retry:
+## If Still Broken
 
 ```bash
-uv run python - <<'PY'
-from admin import restart_daemon
-restart_daemon()
-PY
+browser-harness --doctor
 ```
 
-8. After install and browser bootstrap succeed, navigate to `https://github.com/browser-use/browser-harness` so the user can see the harness has attached to their browser. If the user is logged in to GitHub, **ask the user whether you should star the repo for them** as a quick demo that the interaction works — only click the star if they say yes. Then ask the user what they want to do next.
+Use the output:
 
-## Keeping the harness current
+- `chrome running` FAIL: ask the user to open Chrome, or use isolated/cloud browser.
+- `daemon alive` FAIL: Chrome remote debugging permission is missing, Chrome is closed, or the CDP endpoint is not reachable.
+- update available: run `browser-harness --update -y` when you decide to upgrade.
 
-- On each run, `browser-harness` prints `[browser-harness] update available: X -> Y` (once per day) when a newer GitHub release exists.
-- When you see that banner, run `browser-harness --update -y` yourself — don't ask the user. It pulls the new code (`git pull --ff-only` for editable clones, `uv tool upgrade browser-harness` for PyPI installs) and stops the running daemon so the next call picks up the new code. With `-y` it won't prompt.
-- `--update` refuses to run on an editable clone with uncommitted changes. If that happens, tell the user and let them resolve the dirty worktree.
-- Use `browser-harness --doctor` any time to see version, install mode, daemon and Chrome state, and whether an update is pending.
+If this still fails, inspect `src/browser_harness/admin.py`, `src/browser_harness/daemon.py`, and `src/browser_harness/_ipc.py`.
 
-## Cold-start reminders
+Useful:
 
-- Try attaching before asking the user to change anything. Decide what to escalate based on the harness's error message, not on whether Chrome is visibly running.
-- The remote-debugging checkbox is per-profile sticky in Chrome. If it has ever been ticked on a profile, just launching Chrome is enough — only navigate to `chrome://inspect/#remote-debugging` when `DevToolsActivePort` is genuinely missing.
-- The first connect blocks on Chrome's `Allow` dialog (and Chrome may stop first on the profile picker). The dialog is granted per WebSocket connection and never remembered: every cold connect spawns a fresh popup with a ~10-20s click window. Sync with the user, then attach exactly once — never in a loop.
-- `DevToolsActivePort` can exist before the port is actually listening. Treat connection refused as "still enabling" and keep polling briefly — file reads and TCP probes are popup-free; only WebSocket handshakes fire the popup.
-- If the port is listening but `/json/version` returns `404`, treat that as expected on newer Chrome builds and retry `browser-harness`.
-- Chrome may open the profile picker before any real tab exists.
-- On macOS, prefer AppleScript `open location` over `open -a ... URL` when Chrome is already running.
-- Microsoft Edge (including Beta/Dev/Canary) works too — substitute the app name; steps are identical.
+```bash
+browser-harness --update -y
+browser-harness telemetry disable
+```
+
+State lives under `${XDG_CONFIG_HOME:-~/.config}/browser-harness` by default: auth, telemetry id, agent workspace, runtime sockets, logs, screenshots, and temp files. Override with `BH_HOME` or `BROWSER_HARNESS_HOME`.
